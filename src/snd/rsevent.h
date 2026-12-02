@@ -69,6 +69,7 @@ void jcsUpdateAmbience();
 // for why: real PSX's CD-read completion is an async hardware callback,
 // decoupled from DialogTask's schedule.
 void jcsUpdateDialogCD();
+void jcsSetDialogTrace(bool enabled);
 
 // Returns non-zero if the dialog handle is still valid.
 s32 jcsValidateHandle(s32 handle);

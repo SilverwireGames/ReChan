@@ -158,34 +158,35 @@ s32 AnimationMatrices::GetWeaponAttack(u32 joint, const LVector& localOffset, LV
 
     const s32 offset = joint * 8;
 
+    // Column-major, see WritePsxMatrix.
     const s32* prevMatrix = previous + offset;
     const s16* prevRot = reinterpret_cast<const s16*>(prevMatrix);
     outPrev.x = prevMatrix[5]
         + (s32)((((s64)localOffset.x * prevRot[0])
-            + ((s64)localOffset.y * prevRot[1])
-            + ((s64)localOffset.z * prevRot[2])) >> 12);
+            + ((s64)localOffset.y * prevRot[3])
+            + ((s64)localOffset.z * prevRot[6])) >> 12);
     outPrev.y = prevMatrix[6]
-        + (s32)((((s64)localOffset.x * prevRot[3])
+        + (s32)((((s64)localOffset.x * prevRot[1])
             + ((s64)localOffset.y * prevRot[4])
-            + ((s64)localOffset.z * prevRot[5])) >> 12);
+            + ((s64)localOffset.z * prevRot[7])) >> 12);
     outPrev.z = prevMatrix[7]
-        + (s32)((((s64)localOffset.x * prevRot[6])
-            + ((s64)localOffset.y * prevRot[7])
+        + (s32)((((s64)localOffset.x * prevRot[2])
+            + ((s64)localOffset.y * prevRot[5])
             + ((s64)localOffset.z * prevRot[8])) >> 12);
 
     const s32* curMatrix = current + offset;
     const s16* curRot = reinterpret_cast<const s16*>(curMatrix);
     outCur.x = curMatrix[5]
         + (s32)((((s64)localOffset.x * curRot[0])
-            + ((s64)localOffset.y * curRot[1])
-            + ((s64)localOffset.z * curRot[2])) >> 12);
+            + ((s64)localOffset.y * curRot[3])
+            + ((s64)localOffset.z * curRot[6])) >> 12);
     outCur.y = curMatrix[6]
-        + (s32)((((s64)localOffset.x * curRot[3])
+        + (s32)((((s64)localOffset.x * curRot[1])
             + ((s64)localOffset.y * curRot[4])
-            + ((s64)localOffset.z * curRot[5])) >> 12);
+            + ((s64)localOffset.z * curRot[7])) >> 12);
     outCur.z = curMatrix[7]
-        + (s32)((((s64)localOffset.x * curRot[6])
-            + ((s64)localOffset.y * curRot[7])
+        + (s32)((((s64)localOffset.x * curRot[2])
+            + ((s64)localOffset.y * curRot[5])
             + ((s64)localOffset.z * curRot[8])) >> 12);
 
     return 1;

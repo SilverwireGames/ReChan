@@ -1544,15 +1544,10 @@ bool Player::PlayerSingleEncounterCheak() {
     for (s32 i = 0; i < FIGHTING_COLLISION_MAX; ++i) {
         Humanoid* h = hArray[i];
         if (h != (Humanoid*)this) {
-            if (h) {
-                if (h->actionState == (s32)AS_STAND_ANIM) {
+            if (h && h->actionState != (s32)AS_STAND_ANIM) {
+                s32 dist = DistanceFromPointXZ(h->pos);
+                if (dist < encounterRange) {
                     ++nearbyCount;
-                }
-                else {
-                    s32 dist = DistanceFromPointXZ(h->pos);
-                    if (dist < encounterRange) {
-                        ++nearbyCount;
-                    }
                 }
             }
         }
@@ -1563,9 +1558,9 @@ bool Player::PlayerSingleEncounterCheak() {
     return true;
 }
 
-// PSX: LoadPlayerTauntResponse__6PlayerP8Humanoid (PLAYER.CPP:4712, 0x80034290)
+// PSX: LoadPlayerTauntResponse__6PlayerP8Humanoid (PLAYER.CPP:4712, 0x80034210)
 void Player::LoadPlayerTauntResponse(Humanoid* target) {
-    MARKFUNCTION(0x80034290);
+    MARKFUNCTION(0x80034210);
 
     s32 dialogID;
     switch (target->thingType) {
@@ -1592,9 +1587,9 @@ void Player::LoadPlayerTauntResponse(Humanoid* target) {
     LoadDialog((u32)dialogID, 0x33);
 }
 
-// PSX: PlayPlayerTauntResponse__6Player (PLAYER.CPP:4786, 0x80034300)
+// PSX: PlayPlayerTauntResponse__6Player (PLAYER.CPP:4786, 0x80034290)
 void Player::PlayPlayerTauntResponse() {
-    MARKFUNCTION(0x80034300);
+    MARKFUNCTION(0x80034290);
 
     if (!soundHandle) {
         return;

@@ -8,10 +8,8 @@
 #include "ai/obstacle_shared.h"
 #include "snd/platsnd.h"
 
-// PSX: gp+3108 - small extra depth added to field128 once a humanoid is
-// actually caught, so the head visibly presses a bit further than the
-// floor-probed bottom limit. Exact PSX constant not resolved; tuned value.
-static constexpr s32 CRUSH_EXTRA_DEPTH = 16;
+// PSX: ANIM_CRUSH_HEIGHT (gp+0xC24, 0x800DD570)
+static constexpr s32 ANIM_CRUSH_HEIGHT = 100;
 
 Crusher::Crusher(const LVector* pos, u16 type)
     : Obstacle(pos, type) {
@@ -236,26 +234,34 @@ void Crusher::HandleHumanoidCollision(Humanoid* hum) {
         return;
     }
 
-    // No physical push-out on PSX - this only fires the crush/kill reaction
-    // once the head is actively descending near its bottom limit while
-    // overlapping the humanoid; it never corrects/repositions them.
+    LVector correctedPos = {};
+    LVector correctionNormal = {};
+    LVector pushedPos = {};
+    CorrectThingPositionObstacle(
+        pos, pos,
+        orientation.y, orientation.y,
+        collBox,
+        hum->pos, hum->homePos,
+        hum->collBboxMin.x, hum->collBboxMin.y, hum->collBboxMin.z,
+        correctedPos, correctionNormal, pushedPos);
+
     const bool caughtHumanoid =
-        field120 == 0 && field168 != 0 &&
+        field120 == 0 && field168 != 0 && correctionNormal.y < 0 &&
         (pos.y - field128) < (hum->collBboxMin.z - hum->collBboxMin.y);
 
     if (!caughtHumanoid) {
+        hum->homePos = correctedPos;
         return;
     }
 
     if (hum->actionState != AS_GOT_HIT_CRUSHER && hum->actionState != AS_DEAD) {
         hum->SetActionState(AS_GOT_HIT_CRUSHER, 0);
+        if (field172) {
+            field172->HitHumanoid();
+        }
     }
 
-    if (field172) {
-        field172->HitHumanoid();
-    }
-
-    field128 += CRUSH_EXTRA_DEPTH;
+    field128 += ANIM_CRUSH_HEIGHT;
 
     if (hum == Player::s_player) {
         field120 = 1;

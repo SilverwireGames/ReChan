@@ -149,7 +149,7 @@ project "libp3d"
             "SDL_MAIN_HANDLED",
         }
 
-    filter "configurations:Headless"
+    filter "configurations:Headless*"
         removefiles {
             libp3d_root .. "/pddi/gl/**.h",
             libp3d_root .. "/pddi/gl/**.cpp",
@@ -167,6 +167,6 @@ project "libp3d"
         runtime "Release"
         optimize "on"
 
-    filter "configurations:Headless"
+    filter "configurations:Headless*"
         runtime "Release"
         optimize "on"

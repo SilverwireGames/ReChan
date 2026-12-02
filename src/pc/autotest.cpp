@@ -7,9 +7,11 @@
 #include "gen/world.h"
 #include "gen/game.h"
 #include "gen/time.h"
+#include "snd/rsevent.h"
 #include "p3d/context.h"
 #include "pddi/pddidev.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -27,6 +29,14 @@ static s32 s_killInterval = 0;
 static s32 s_frames = 300;
 static s32 s_fps = 60;
 static u32 s_heldButtons = 0;
+static u32 s_randomInputSeed = 0;
+struct AutoTestWarp {
+    s32 frame;
+    LVector point;
+};
+static std::vector<AutoTestWarp> s_warps;
+static u32 s_randomInputState = 0;
+static u32 s_randomButtons = 0;
 static std::string s_screenshotPath;
 
 static s32 s_playFrames = 0;
@@ -161,6 +171,24 @@ void AutoTest_ParseArgs(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--screenshot") == 0 && hasValue) {
             s_screenshotPath = argv[++i];
         }
+        else if (std::strcmp(argv[i], "--trace-dialog") == 0) {
+            jcsSetDialogTrace(true);
+        }
+        else if (std::strcmp(argv[i], "--warp") == 0 && hasValue) {
+            int frame = 30;
+            int x = 0;
+            int y = 0;
+            int z = 0;
+            const char* spec = argv[++i];
+            if (std::sscanf(spec, "%d:%d,%d,%d", &frame, &x, &y, &z) == 4
+                || std::sscanf(spec, "%d,%d,%d", &x, &y, &z) == 3) {
+                s_warps.push_back({ frame, { x, y, z } });
+            }
+        }
+        else if (std::strcmp(argv[i], "--random-input") == 0 && hasValue) {
+            s_randomInputSeed = static_cast<u32>(std::strtoul(argv[++i], nullptr, 10));
+            s_randomInputState = s_randomInputSeed ? s_randomInputSeed : 1u;
+        }
     }
 
     if (s_fps < 1) {
@@ -204,8 +232,33 @@ f32 AutoTest_GetFixedDeltaTime() {
     return 1.0f / (f32)s_fps;
 }
 
+// Own xorshift so the game's RNG sequence is untouched.
+static u32 NextRandomInput() {
+    u32 x = s_randomInputState;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s_randomInputState = x;
+    return x;
+}
+
+static void UpdateRandomButtons() {
+    static const u32 kDirections[] = { 0, PsxPad::Up, PsxPad::Down, PsxPad::Left, PsxPad::Right,
+                                       PsxPad::Up | PsxPad::Left, PsxPad::Up | PsxPad::Right };
+    static const u32 kActions[] = { 0, 0, PsxPad::Cross, PsxPad::Square, PsxPad::Triangle,
+                                    PsxPad::Circle, PsxPad::R1, PsxPad::L1 };
+    if ((s_playFrames % 8) != 0) {
+        return;
+    }
+    const u32 r = NextRandomInput();
+    s_randomButtons = kDirections[r % 7] | kActions[(r >> 8) % 8];
+}
+
 u32 AutoTest_GetHeldButtons() {
-    return (s_enabled && s_playFrames > 0) ? s_heldButtons : 0;
+    if (!s_enabled || s_playFrames <= 0) {
+        return 0;
+    }
+    return s_heldButtons | s_randomButtons;
 }
 
 void AutoTest_Fail(int exitCode, const char* reason) {
@@ -227,6 +280,18 @@ bool AutoTest_Step(GameState state) {
         p3d::display->AddOverlayCallback(CaptureOverlay);
     }
 
+    static GameState s_lastLoggedState = GameState::Play;
+    static f64 s_lastStateChange = 0.0;
+    if (state != s_lastLoggedState) {
+        s_lastLoggedState = state;
+        s_lastStateChange = Time::GetTimeInSeconds();
+    }
+    else if (state != GameState::Play && Time::GetTimeInSeconds() - s_lastStateChange > 30.0) {
+        LOG_ALWAYS("[AutoTest] Ended in state %d after %d gameplay frames", (s32)state, s_playFrames);
+        s_finished = true;
+        return false;
+    }
+
     if (state != GameState::Play) {
         if (s_playFrames == 0 && Time::GetTimeInSeconds() - s_startTime > kReachGameplayTimeoutSec) {
             AutoTest_Fail(11, "never reached gameplay");
@@ -236,8 +301,33 @@ bool AutoTest_Step(GameState state) {
     }
 
     ++s_playFrames;
+    if (s_randomInputSeed != 0) {
+        UpdateRandomButtons();
+    }
+    if ((s_playFrames % 600) == 0 && Player::s_player) {
+        const Player* player = Player::s_player;
+        LOG_ALWAYS("[AutoTest] frame=%d pos=(%d,%d,%d) health=%d state=%d", s_playFrames,
+                   player->pos.x, player->pos.y, player->pos.z, (s32)player->health, player->actionState);
+    }
     if (s_playFrames == 30 && s_warpGenerator >= 0) {
         WarpToGenerator(s_warpGenerator);
+    }
+    for (const AutoTestWarp& warp : s_warps) {
+        if (warp.frame != s_playFrames || !Player::s_player) {
+            continue;
+        }
+        Player* player = Player::s_player;
+        player->pos = warp.point;
+        player->homePos = warp.point;
+        player->UpdatePosition();
+        if (g_blockManager) {
+            const u16 block = g_blockManager->GetBlockNumber(warp.point);
+            if (block != 4096) {
+                player->blockNum = block;
+            }
+        }
+        LOG_ALWAYS("[AutoTest] Warped to (%d,%d,%d) block=%u", warp.point.x, warp.point.y, warp.point.z,
+                   (u32)player->blockNum);
     }
     if (s_killInterval > 0 && s_playFrames > 30 && (s_playFrames % s_killInterval) == 0 && g_ai) {
         for (ccMinNode* n = g_ai->humanoidList.head; n; n = n->next) {
@@ -258,6 +348,12 @@ bool AutoTest_Step(GameState state) {
         return true;
     }
 
+    if (Player::s_player) {
+        const Player* player = Player::s_player;
+        LOG_ALWAYS("[AutoTest] Player pos=(%d,%d,%d) health=%d lives=%d state=%d",
+                   player->pos.x, player->pos.y, player->pos.z, (s32)player->health,
+                   player->livesLeft, player->actionState);
+    }
     LOG_ALWAYS("[AutoTest] Finished after %d gameplay frames", s_playFrames);
     s_finished = true;
     return false;

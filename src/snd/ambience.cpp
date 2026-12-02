@@ -145,6 +145,7 @@ s32 Ambiance::Start(s32 space) {
 
     curSpace = (space == -1) ? defaultSpace : space;
     if (curSpace < 0 || curSpace >= (s32)spaces.size()) curSpace = 0;
+    ApplySpaceReverb();
 
     prevSpace = -1;
     mix = 1.0f;
@@ -168,6 +169,7 @@ s32 Ambiance::Stop() {
 
     if (!running) return 100;
     StopVoices();
+    AudioEngine::SetReverb(0);
     running = false;
     return 100;
 }
@@ -204,6 +206,7 @@ void Ambiance::SetSpace(s32 space) {
     fgCur = Layer{};
     prevSpace = curSpace;
     curSpace = space;
+    ApplySpaceReverb();
     mix = 0.0f;
     crossfading = true;
 }
@@ -243,6 +246,13 @@ void Ambiance::FadeOut(u32 durationMs) {
     globalFadeStep = 1.0f / (f32)frames;
     globalFadeDir = -1;
     // Stay running at silence so a later FadeIn resumes without a reload.
+}
+
+// PSX: Start/SetSpace set depth, then mode.
+void Ambiance::ApplySpaceReverb() const {
+    const Space& sp = spaces[curSpace];
+    AudioEngine::SetReverbDepth((s16)sp.reverbDepth);
+    AudioEngine::SetReverb(sp.reverbMode);
 }
 
 f32 Ambiance::MasterGain() const {

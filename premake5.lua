@@ -1,6 +1,6 @@
 workspace "rechan"
     architecture "x86_64"
-    configurations { "Debug", "Release", "ReleaseASan", "Shipping", "Headless" }
+    configurations { "Debug", "Release", "ReleaseASan", "Shipping", "Headless", "HeadlessASan" }
     location "build"
     startproject "rechan"
 
@@ -81,6 +81,19 @@ project "rechan"
 
     filter { "system:windows", "configurations:Headless" }
         removelinks { "opengl32" }
+
+    -- HeadlessASan: null platform plus AddressSanitizer, for unattended stability runs.
+    filter "configurations:HeadlessASan"
+        defines { "NDEBUG", "RC_PLATFORM_NULL", "_DISABLE_STL_ANNOTATION" }
+        runtime "Release"
+        optimize "on"
+        symbols "on"
+        targetname "rechan-headless-asan"
+
+    filter { "system:windows", "configurations:HeadlessASan" }
+        removelinks { "opengl32" }
+        editandcontinue "off"
+        buildoptions { "/fsanitize=address" }
 
     -- Every config shares targetdir "bin" so the game finds its assets, so each
     -- needs its own targetname or they silently overwrite each other's exe.

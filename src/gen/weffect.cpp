@@ -7033,6 +7033,10 @@ void WEffect_InitWorldEffects(DBPoint* firstPoint) {
     if (hasMentorLinks) {
         for (ccMinNode* node = g_wEffectPool.head; node; node = node->next) {
             Effects* baseEffect = static_cast<Effects*>(static_cast<ccNode*>(node));
+            // CBVEffect has no mentor.
+            if (baseEffect->effectType == 6) {
+                continue;
+            }
             WEffect* effect = static_cast<WEffect*>(baseEffect);
             if (!effect->mentorHash) {
                 continue;

@@ -5,6 +5,7 @@
 #include "miniaudio.h"
 #include <vector>
 #include <mutex>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 
@@ -515,6 +516,188 @@ static void ComputeSpatialGains(
     }
 }
 
+// PSX SPU reverb.
+enum ReverbReg : u32 {
+    REV_dAPF1, REV_dAPF2, REV_vIIR, REV_vCOMB1, REV_vCOMB2, REV_vCOMB3, REV_vCOMB4, REV_vWALL,
+    REV_vAPF1, REV_vAPF2, REV_mLSAME, REV_mRSAME, REV_mLCOMB1, REV_mRCOMB1, REV_mLCOMB2, REV_mRCOMB2,
+    REV_dLSAME, REV_dRSAME, REV_mLDIFF, REV_mRDIFF, REV_mLCOMB3, REV_mRCOMB3, REV_mLCOMB4, REV_mRCOMB4,
+    REV_dLDIFF, REV_dRDIFF, REV_mLAPF1, REV_mRAPF1, REV_mLAPF2, REV_mRAPF2, REV_vLIN, REV_vRIN,
+    REV_REG_COUNT
+};
+
+static constexpr s32 REVERB_MODE_COUNT = 10;
+static constexpr u32 REVERB_RATE = 22050;
+static constexpr s16 REVERB_DEFAULT_DEPTH = 10000; // rsdInit 0x80082DC8
+static constexpr u32 REVERB_MAX_WORDS = (0x10000u - 0xCFF8u) * 4u;
+
+// libspu presets (0x800DBC30).
+static const u16 kReverbPresets[REVERB_MODE_COUNT][REV_REG_COUNT] = {
+    { 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+      0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000 },
+    { 0x007D, 0x005B, 0x6D80, 0x54B8, 0xBED0, 0x0000, 0x0000, 0xBA80, 0x5800, 0x5300, 0x04D6, 0x0333, 0x03F0, 0x0227, 0x0374, 0x01EF,
+      0x0334, 0x01B5, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x01B4, 0x0136, 0x00B8, 0x005C, 0x8000, 0x8000 },
+    { 0x0033, 0x0025, 0x70F0, 0x4FA8, 0xBCE0, 0x4410, 0xC0F0, 0x9C00, 0x5280, 0x4EC0, 0x03E4, 0x031B, 0x03A4, 0x02AF, 0x0372, 0x0266,
+      0x031C, 0x025D, 0x025C, 0x018E, 0x022F, 0x0135, 0x01D2, 0x00B7, 0x018F, 0x00B5, 0x00B4, 0x0080, 0x004C, 0x0026, 0x8000, 0x8000 },
+    { 0x00B1, 0x007F, 0x70F0, 0x4FA8, 0xBCE0, 0x4510, 0xBEF0, 0xB4C0, 0x5280, 0x4EC0, 0x0904, 0x076B, 0x0824, 0x065F, 0x07A2, 0x0616,
+      0x076C, 0x05ED, 0x05EC, 0x042E, 0x050F, 0x0305, 0x0462, 0x02B7, 0x042F, 0x0265, 0x0264, 0x01B2, 0x0100, 0x0080, 0x8000, 0x8000 },
+    { 0x00E3, 0x00A9, 0x6F60, 0x4FA8, 0xBCE0, 0x4510, 0xBEF0, 0xA680, 0x5680, 0x52C0, 0x0DFB, 0x0B58, 0x0D09, 0x0A3C, 0x0BD9, 0x0973,
+      0x0B59, 0x08DA, 0x08D9, 0x05E9, 0x07EC, 0x04B0, 0x06EF, 0x03D2, 0x05EA, 0x031D, 0x031C, 0x0238, 0x0154, 0x00AA, 0x8000, 0x8000 },
+    { 0x01A5, 0x0139, 0x6000, 0x5000, 0x4C00, 0xB800, 0xBC00, 0xC000, 0x6000, 0x5C00, 0x15BA, 0x11BB, 0x14C2, 0x10BD, 0x11BC, 0x0DC1,
+      0x11C0, 0x0DC3, 0x0DC0, 0x09C1, 0x0BC4, 0x07C1, 0x0A00, 0x06CD, 0x09C2, 0x05C1, 0x05C0, 0x041A, 0x0274, 0x013A, 0x8000, 0x8000 },
+    { 0x033D, 0x0231, 0x7E00, 0x5000, 0xB400, 0xB000, 0x4C00, 0xB000, 0x6000, 0x5400, 0x1ED6, 0x1A31, 0x1D14, 0x183B, 0x1BC2, 0x16B2,
+      0x1A32, 0x15EF, 0x15EE, 0x1055, 0x1334, 0x0F2D, 0x11F6, 0x0C5D, 0x1056, 0x0AE1, 0x0AE0, 0x07A2, 0x0464, 0x0232, 0x8000, 0x8000 },
+    { 0x0001, 0x0001, 0x7FFF, 0x7FFF, 0x0000, 0x0000, 0x0000, 0x8100, 0x0000, 0x0000, 0x1FFF, 0x0FFF, 0x1005, 0x0005, 0x0000, 0x0000,
+      0x1005, 0x0005, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x1004, 0x1002, 0x0004, 0x0002, 0x8000, 0x8000 },
+    { 0x0001, 0x0001, 0x7FFF, 0x7FFF, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x1FFF, 0x0FFF, 0x1005, 0x0005, 0x0000, 0x0000,
+      0x1005, 0x0005, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x1004, 0x1002, 0x0004, 0x0002, 0x8000, 0x8000 },
+    { 0x0017, 0x0013, 0x70F0, 0x4FA8, 0xBCE0, 0x4510, 0xBEF0, 0x8500, 0x5F80, 0x54C0, 0x0371, 0x02AF, 0x02E5, 0x01DF, 0x02B0, 0x01D7,
+      0x0358, 0x026A, 0x01D6, 0x011E, 0x012D, 0x00B1, 0x011F, 0x0059, 0x01A0, 0x00E3, 0x0058, 0x0040, 0x0028, 0x0014, 0x8000, 0x8000 },
+};
+
+// libspu work-area base (0x800DBB80), 8-byte units.
+static const u32 kReverbWorkBase[REVERB_MODE_COUNT] = {
+    0xFFFE, 0xFB28, 0xFC18, 0xF6F8, 0xF204, 0xEA44, 0xE128, 0xCFF8, 0xCFF8, 0xF880,
+};
+
+// Game thread.
+static s32 g_reverbMode = 0;
+static s16 g_reverbDepth = REVERB_DEFAULT_DEPTH;
+
+// Guarded by g_reverbMutex.
+static std::mutex g_reverbMutex;
+static std::atomic<bool> g_reverbOn{ false };
+static bool g_revActive = false;
+static f32 g_revVol[REV_REG_COUNT] = {};
+static s32 g_revOff[REV_REG_COUNT] = {};
+static f32 g_revOutVol = 0.0f;
+static f32 g_revBuf[REVERB_MAX_WORDS];
+static s32 g_revSize = 0;
+static s32 g_revPos = 0;
+static f64 g_revPhase = 0.0;
+static f32 g_revPrevIn[2] = {};
+static f32 g_revPrevOut[2] = {};
+static f32 g_revCurOut[2] = {};
+static u32 g_revFilterRate = 0;
+static Biquad g_revLowpass;
+static BiquadState g_revInState[2] = {};
+static BiquadState g_revOutState[2] = {};
+
+// Audio thread only.
+static std::vector<f32> g_revSend;
+
+static Biquad MakeLowPass(f32 sampleRate, f32 frequency) {
+    const f32 w0 = 2.0f * 3.14159265358979323846f * frequency / sampleRate;
+    const f32 cosW0 = std::cos(w0);
+    const f32 alpha = std::sin(w0) * 0.70710678118f;
+    const f32 a0 = 1.0f + alpha;
+    const f32 b0 = (1.0f - cosW0) * 0.5f;
+    return { b0 / a0, (1.0f - cosW0) / a0, b0 / a0, (-2.0f * cosW0) / a0, (1.0f - alpha) / a0 };
+}
+
+static inline f32 ReverbRead(s32 off) {
+    s32 i = (g_revPos + off) % g_revSize;
+    if (i < 0) i += g_revSize;
+    return g_revBuf[i];
+}
+
+static inline void ReverbWrite(s32 off, f32 value) {
+    s32 i = (g_revPos + off) % g_revSize;
+    if (i < 0) i += g_revSize;
+    g_revBuf[i] = clampf(value, -1.0f, 32767.0f / 32768.0f);
+}
+
+static void ReverbTick(f32 inL, f32 inR, f32* outL, f32* outR) {
+    const f32* v = g_revVol;
+    const s32* o = g_revOff;
+    const f32 lin = v[REV_vLIN] * inL;
+    const f32 rin = v[REV_vRIN] * inR;
+
+    f32 prev = ReverbRead(o[REV_mLSAME] - 1);
+    ReverbWrite(o[REV_mLSAME], (lin + ReverbRead(o[REV_dLSAME]) * v[REV_vWALL] - prev) * v[REV_vIIR] + prev);
+    prev = ReverbRead(o[REV_mRSAME] - 1);
+    ReverbWrite(o[REV_mRSAME], (rin + ReverbRead(o[REV_dRSAME]) * v[REV_vWALL] - prev) * v[REV_vIIR] + prev);
+    prev = ReverbRead(o[REV_mLDIFF] - 1);
+    ReverbWrite(o[REV_mLDIFF], (lin + ReverbRead(o[REV_dRDIFF]) * v[REV_vWALL] - prev) * v[REV_vIIR] + prev);
+    prev = ReverbRead(o[REV_mRDIFF] - 1);
+    ReverbWrite(o[REV_mRDIFF], (rin + ReverbRead(o[REV_dLDIFF]) * v[REV_vWALL] - prev) * v[REV_vIIR] + prev);
+
+    f32 l = v[REV_vCOMB1] * ReverbRead(o[REV_mLCOMB1]) + v[REV_vCOMB2] * ReverbRead(o[REV_mLCOMB2])
+          + v[REV_vCOMB3] * ReverbRead(o[REV_mLCOMB3]) + v[REV_vCOMB4] * ReverbRead(o[REV_mLCOMB4]);
+    f32 r = v[REV_vCOMB1] * ReverbRead(o[REV_mRCOMB1]) + v[REV_vCOMB2] * ReverbRead(o[REV_mRCOMB2])
+          + v[REV_vCOMB3] * ReverbRead(o[REV_mRCOMB3]) + v[REV_vCOMB4] * ReverbRead(o[REV_mRCOMB4]);
+
+    f32 tapL = ReverbRead(o[REV_mLAPF1] - o[REV_dAPF1]);
+    f32 tapR = ReverbRead(o[REV_mRAPF1] - o[REV_dAPF1]);
+    l -= v[REV_vAPF1] * tapL;
+    r -= v[REV_vAPF1] * tapR;
+    ReverbWrite(o[REV_mLAPF1], l);
+    ReverbWrite(o[REV_mRAPF1], r);
+    l = l * v[REV_vAPF1] + tapL;
+    r = r * v[REV_vAPF1] + tapR;
+
+    tapL = ReverbRead(o[REV_mLAPF2] - o[REV_dAPF2]);
+    tapR = ReverbRead(o[REV_mRAPF2] - o[REV_dAPF2]);
+    l -= v[REV_vAPF2] * tapL;
+    r -= v[REV_vAPF2] * tapR;
+    ReverbWrite(o[REV_mLAPF2], l);
+    ReverbWrite(o[REV_mRAPF2], r);
+    l = l * v[REV_vAPF2] + tapL;
+    r = r * v[REV_vAPF2] + tapR;
+
+    *outL = l * g_revOutVol;
+    *outR = r * g_revOutVol;
+    g_revPos = (g_revPos + 1) % g_revSize;
+}
+
+static void ProcessReverb(f32* out, const f32* send, u32 frameCount, u32 outChannels) {
+    std::lock_guard<std::mutex> lock(g_reverbMutex);
+    if (!g_revActive || g_revSize <= 0 || g_deviceSampleRate == 0) {
+        return;
+    }
+
+    if (g_revFilterRate != g_deviceSampleRate) {
+        f32 cutoff = (f32)g_deviceSampleRate * 0.45f;
+        if (cutoff > 10000.0f) cutoff = 10000.0f;
+        g_revLowpass = MakeLowPass((f32)g_deviceSampleRate, cutoff);
+        g_revFilterRate = g_deviceSampleRate;
+    }
+
+    const f64 step = (f64)REVERB_RATE / (f64)g_deviceSampleRate;
+    const f32 wet = g_masterVolume;
+
+    for (u32 i = 0; i < frameCount; i++) {
+        const f32 inL = ProcessBiquad(g_revLowpass, g_revInState[0], send[i * 2]);
+        const f32 inR = ProcessBiquad(g_revLowpass, g_revInState[1], send[i * 2 + 1]);
+
+        g_revPhase += step;
+        while (g_revPhase >= 1.0) {
+            g_revPhase -= 1.0;
+            const f32 t = clampf((f32)(1.0 - g_revPhase / step), 0.0f, 1.0f);
+            g_revPrevOut[0] = g_revCurOut[0];
+            g_revPrevOut[1] = g_revCurOut[1];
+            ReverbTick(g_revPrevIn[0] + (inL - g_revPrevIn[0]) * t,
+                       g_revPrevIn[1] + (inR - g_revPrevIn[1]) * t,
+                       &g_revCurOut[0], &g_revCurOut[1]);
+        }
+        g_revPrevIn[0] = inL;
+        g_revPrevIn[1] = inR;
+
+        const f32 frac = (f32)g_revPhase;
+        const f32 wetL = ProcessBiquad(g_revLowpass, g_revOutState[0],
+            g_revPrevOut[0] + (g_revCurOut[0] - g_revPrevOut[0]) * frac) * wet;
+        const f32 wetR = ProcessBiquad(g_revLowpass, g_revOutState[1],
+            g_revPrevOut[1] + (g_revCurOut[1] - g_revPrevOut[1]) * frac) * wet;
+
+        if (outChannels == 1) {
+            out[i] += 0.5f * (wetL + wetR);
+        }
+        else {
+            out[i * outChannels] += wetL;
+            out[i * outChannels + 1] += wetR;
+        }
+    }
+}
+
 // Audio callback - mixes all active voices + music into output
 static void audioCallback(ma_device* device, void* output, const void* /*input*/, ma_uint32 frameCount) {
     const u32 outChannels = (device && device->playback.channels > 0)
@@ -528,6 +711,15 @@ static void audioCallback(ma_device* device, void* output, const void* /*input*/
     {
         std::lock_guard<std::mutex> lock(g_listenerMutex);
         listener = g_listener;
+    }
+
+    f32* send = nullptr;
+    if (g_reverbOn.load(std::memory_order_acquire)) {
+        if (g_revSend.size() < (size_t)frameCount * 2) {
+            g_revSend.resize((size_t)frameCount * 2);
+        }
+        send = g_revSend.data();
+        memset(send, 0, (size_t)frameCount * 2 * sizeof(f32));
     }
 
     // Mix voices
@@ -563,6 +755,17 @@ static void audioCallback(ma_device* device, void* output, const void* /*input*/
                 }
             }
 
+            f32 sendGains[8] = {};
+            if (send) {
+                if (voice.spatial) {
+                    ComputeSpatialGains(voice, listener, 2, sendGains);
+                }
+                else {
+                    sendGains[0] = equalPowerLeft(voice.pan);
+                    sendGains[1] = equalPowerRight(voice.pan);
+                }
+            }
+
             // Rate ratio: how many source frames per output frame
             f64 rateRatio = (f64)smp.sampleRate / (f64)g_deviceSampleRate;
             f64 advance = rateRatio * (f64)voice.pitch;
@@ -593,6 +796,12 @@ static void audioCallback(ma_device* device, void* output, const void* /*input*/
                 }
 
                 const f32 sMono = ReadSampleMono(smp, voice.positionF, voice.loop);
+                f32 sampleL = sMono;
+                f32 sampleR = sMono;
+                if (!voice.spatial && smp.channels >= 2 && (outChannels > 1 || send)) {
+                    sampleL = ReadSampleStereoChannel(smp, voice.positionF, 0, voice.loop);
+                    sampleR = ReadSampleStereoChannel(smp, voice.positionF, 1, voice.loop);
+                }
 
                 if (voice.spatial) {
                     for (u32 ch = 0; ch < outChannels && ch < 8; ch++) {
@@ -604,21 +813,23 @@ static void audioCallback(ma_device* device, void* output, const void* /*input*/
                         out[i] += sMono * vol;
                     }
                     else {
-                        f32 sampleL = sMono;
-                        f32 sampleR = sMono;
-                        if (smp.channels >= 2) {
-                            sampleL = ReadSampleStereoChannel(smp, voice.positionF, 0, voice.loop);
-                            sampleR = ReadSampleStereoChannel(smp, voice.positionF, 1, voice.loop);
-                        }
-
                         out[i * outChannels] += sampleL * vol * gains[0];
                         out[i * outChannels + 1] += sampleR * vol * gains[1];
                     }
                 }
 
+                if (send) {
+                    send[i * 2] += sampleL * voice.volume * sendGains[0];
+                    send[i * 2 + 1] += sampleR * voice.volume * sendGains[1];
+                }
+
                 voice.positionF += advance;
             }
         }
+    }
+
+    if (send) {
+        ProcessReverb(out, send, frameCount, outChannels);
     }
 
     // Mix music
@@ -809,6 +1020,13 @@ bool AudioEngine::Init() {
     g_musicFadeFramesRemaining = 0;
     g_listener = {};
     g_listener.valid = false;
+    g_reverbMode = 0;
+    g_reverbDepth = REVERB_DEFAULT_DEPTH;
+    {
+        std::lock_guard<std::mutex> lock(g_reverbMutex);
+        g_revActive = false;
+        g_reverbOn.store(false, std::memory_order_release);
+    }
 
 #if defined(RC_PLATFORM_SWITCH)
     // Real audio on Switch via libnx audout (RC_PLATFORM_NULL is also defined
@@ -1384,4 +1602,52 @@ void AudioEngine::SetSurroundEnabled(bool enabled) {
 
 bool AudioEngine::GetSurroundEnabled() {
     return g_surroundEnabled;
+}
+
+// PSX: rsdSetReverb__F13rsdReverbMode (RSDBACH.CPP:1481, 0x8008380C)
+void AudioEngine::SetReverb(s32 mode) {
+    MARKFUNCTION(0x8008380C);
+
+    if (mode < 0 || mode >= REVERB_MODE_COUNT) mode = 0;
+    if (mode == g_reverbMode) return;
+    g_reverbMode = mode;
+
+    std::lock_guard<std::mutex> lock(g_reverbMutex);
+    if (mode == 0) {
+        g_revActive = false;
+        g_reverbOn.store(false, std::memory_order_release);
+        return;
+    }
+
+    for (u32 i = 0; i < REV_REG_COUNT; i++) {
+        const u16 reg = kReverbPresets[mode][i];
+        g_revVol[i] = (f32)(s16)reg / 32768.0f;
+        g_revOff[i] = (s32)reg * 4;
+    }
+    g_revSize = (s32)((0x10000u - kReverbWorkBase[mode]) * 4u);
+    g_revPos = 0;
+    memset(g_revBuf, 0, (size_t)g_revSize * sizeof(f32));
+    g_revOutVol = (f32)g_reverbDepth / 32768.0f;
+    g_revPhase = 0.0;
+    for (u32 ch = 0; ch < 2; ch++) {
+        g_revPrevIn[ch] = 0.0f;
+        g_revPrevOut[ch] = 0.0f;
+        g_revCurOut[ch] = 0.0f;
+        g_revInState[ch] = {};
+        g_revOutState[ch] = {};
+    }
+    g_revActive = true;
+    g_reverbOn.store(true, std::memory_order_release);
+}
+
+// PSX: rsdGetReverb__Fv (RSDBACH.CPP:1567, 0x80083908)
+s32 AudioEngine::GetReverb() {
+    MARKFUNCTION(0x80083908);
+    return g_reverbMode;
+}
+
+// PSX: rsdSetReverbDepth__Fs (RSDBACH.CPP:1587, 0x80083914) - applied on next mode change
+void AudioEngine::SetReverbDepth(s16 depth) {
+    MARKFUNCTION(0x80083914);
+    g_reverbDepth = depth;
 }

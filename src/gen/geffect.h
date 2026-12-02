@@ -12,6 +12,9 @@ void GEffect_LoadChunk(const u8* body, u32 bodySize);
 // PSX: Unload__7GEffect (GEFFECT.CPP:163, 0x8008DCE8)
 void GEffect_Unload();
 
+// PSX: GEffect +0x6C stop flag.
+void GEffect_RequestStop(Effects* effect, const LVector* posRef);
+
 // PSX: FindEffect__7GEffectUl (GEFFECT.CPP:193, 0x8008DDD0)
 ComEffect* GEffect_FindEffect(u32 effectHash);
 

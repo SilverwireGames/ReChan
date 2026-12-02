@@ -119,7 +119,9 @@ static constexpr u32 PLAYER_BACK_GRAB_KICK_ROOT_ADDRESS = 0x800CEE6Cu;
 // PSX gp+1948, data block default at 0x800DD0E8.
 static s32 freeFormFightingMode = 0;
 
-static constexpr u32 NON_BOSS_TAUNT_COOLDOWN_FRAMES = 90; // ~3s at 30fps; approximation
+// PSX gp+0x6E8 g_lastTauntDialogPlayTime / gp+0x6F8 tauntDialogPlayTimeDelay (450).
+static u32 g_lastTauntDialogPlayTime = 0;
+static constexpr u32 TAUNT_DIALOG_PLAY_TIME_DELAY = 450;
 
 #if HIGH_FPS_PLAY_PRESENTATION
 static constexpr s32 MAX_HUMANOID_RENDER_SMOOTH_STATES = 256;
@@ -1315,12 +1317,10 @@ void Humanoid::Think() {
         LoadEnemyTaunts();
     }
     else if (!isDirectorControlledNis) {
-        static u32 s_lastNonBossTauntFrame = 0;
         const u32 currentFrame = g_time ? g_time->GetFrameCounter() : 0;
         if (actionState != (s32)AS_STAND_ANIM
             && tauntRoll < 20
-            && (currentFrame - s_lastNonBossTauntFrame) >= NON_BOSS_TAUNT_COOLDOWN_FRAMES) {
-            s_lastNonBossTauntFrame = currentFrame;
+            && TAUNT_DIALOG_PLAY_TIME_DELAY < (currentFrame - g_lastTauntDialogPlayTime)) {
             LoadEnemyTaunts();
         }
     }
@@ -2061,8 +2061,16 @@ void Humanoid::OnVisualModelDemoted() {
 }
 
 // PSX: DeleteModel__8Humanoid (HUMANOID.CPP:910)
+void Humanoid::StopStunEffect() {
+    GEffect_RequestStop(stunEffect, stunEffectPosRef);
+    stunEffect = nullptr;
+    stunEffectPosRef = nullptr;
+}
+
 void Humanoid::DeleteModel() {
     MARKFUNCTION(0x80063514);
+    // Stun effect points into our matrices, kill it first.
+    StopStunEffect();
     const bool wasVisualOnly = pcVisualModelOnly;
     Thing::DeleteModel();
 
@@ -2310,6 +2318,7 @@ void Humanoid::HandleCollision(Thing* other, s32 damage, ...) {
     }
 
     if (oldState == AS_STUNNED && animControl != 0) {
+        StopStunEffect();
         animControl = 0;
     }
 
@@ -2699,6 +2708,7 @@ void Humanoid::SetActionState(u32 state, s32 param) {
 
             if (PlayDialogBasedOnPriority(0, 55) != 0) {
                 flags2 |= 0x80u;
+                g_lastTauntDialogPlayTime = g_time ? g_time->GetFrameCounter() : 0;
             }
 
             if (model) {
@@ -3169,6 +3179,10 @@ void Humanoid::SetActionState(u32 state, s32 param) {
             break;
         case AS_STUNNED:
         {
+            if (this == static_cast<Humanoid*>(Player::s_player)) {
+                LoadDialog(30, 0x35);
+                PlayDialog(30, 30);
+            }
             field468 = HUMANOID_STUN_DURATION;
             animControl = 0;
             LOG("[EffectsParity] Enter AS_STUNNED thingType=%u\n", static_cast<u32>(thingType));
@@ -3206,6 +3220,8 @@ void Humanoid::SetActionState(u32 state, s32 param) {
                     if (effect) {
                         // Keep PSX-style nonzero token semantics in the +224 s32 slot.
                         animControl = 1;
+                        stunEffect = effect;
+                        stunEffectPosRef = effectPosRef;
                     }
                     else {
                         animControl = 0;
@@ -5626,9 +5642,8 @@ void Humanoid::_Stunned() {
         // Stun expired
         field468 = 0;
 
-        // PSX: if animControl target exists, signal and clear
         if (animControl != 0) {
-            // PSX: *(animControl + 108) = 1 — signal stun target complete
+            StopStunEffect();
             animControl = 0;
         }
 
@@ -5638,6 +5653,7 @@ void Humanoid::_Stunned() {
     // PSX: death check (health == 0)
     if (health <= 0) {
         if (animControl != 0) {
+            StopStunEffect();
             animControl = 0;
         }
         SetActionState(AS_DEAD, 0);

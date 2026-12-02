@@ -59,6 +59,7 @@ private:
     // outgoing bed being crossfaded out (let its current clip finish and die).
     void ServiceLayer(Layer& layer, const std::vector<u32>& clipList, f32 gain, bool retrigger);
     f32 MasterGain() const;
+    void ApplySpaceReverb() const;
 
     bool opened = false;
     bool running = false;

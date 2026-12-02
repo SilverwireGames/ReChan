@@ -380,6 +380,21 @@ void GEffect_LoadChunk(const u8* body, u32 bodySize) {
         g_genericEffectCount);
 }
 
+void GEffect_RequestStop(Effects* effect, const LVector* posRef) {
+    if (!effect || (effect->effectType != 3 && effect->effectType != 4)) {
+        return;
+    }
+    GEffect* gEffect = static_cast<GEffect*>(effect);
+    if (gEffect->posRef != posRef) {
+        return;
+    }
+    gEffect->holdAlive = 1;
+    if ((gEffect->createFlags & 1u) != 0u) {
+        gEffect->pos = *posRef;
+        gEffect->posRef = &gEffect->pos;
+    }
+}
+
 ComEffect* GEffect_FindEffect(u32 effectHash) {
     MARKFUNCTION(0x8008DDD0);
 

@@ -2084,7 +2084,11 @@ void CustomHudMgr::DrawDestinationBanner(const HUD& hud) const {
         const s32 candidate = world->LevelIDToIndex(currentLevel);
         if (candidate >= 0 && world->GetLevelIDFromIndex((u32)candidate) == currentLevel) {
             levelIndex = candidate;
-            levelName = world->GetLevelNameFromIndex((u32)levelIndex);
+            const char* zoneToken = GetSpecialLocationToken(currentLevel);
+            levelName = zoneToken ? g_customText.GetString(zoneToken) : nullptr;
+            if (!levelName || !levelName[0]) {
+                levelName = world->GetLevelNameFromIndex((u32)levelIndex);
+            }
         }
     }
 

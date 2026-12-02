@@ -80,4 +80,9 @@ public:
     static u32 GetOutputChannels();
     static void SetSurroundEnabled(bool enabled);
     static bool GetSurroundEnabled();
+
+    // PSX SPU reverb, music excluded.
+    static void SetReverb(s32 mode);
+    static s32 GetReverb();
+    static void SetReverbDepth(s16 depth);
 };

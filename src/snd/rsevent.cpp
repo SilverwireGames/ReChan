@@ -12,6 +12,7 @@
 #include "xclib/xcfile.h"
 #include "gen/blockmgr.h"
 #include "ai/player.h"
+#include <cmath>
 #include <cstdlib>
 #ifdef MOD_LOADER
 #include "extra/modloader.h"
@@ -36,6 +37,10 @@ static LVector g_pendingDialogPlayPosition = {};
 static bool g_hasPendingDialogPlayPosition = false;
 
 static bool g_DebugDialogTrace = false;
+
+void jcsSetDialogTrace(bool enabled) {
+    g_DebugDialogTrace = enabled;
+}
 
 void SetPendingDialogPlayPosition(const LVector* pos) {
     if (pos) {
@@ -288,7 +293,7 @@ static bool SelectDialogClipOffset(s32 character, s32 dialogID, u32* outStart, u
         // the isolated menu-preview pick has no notion of "last played".
         if (g_forcedDialogVariant == -1 && choiceOffset == g_lastDialogChoiceOffset) {
             if (DialogTraceEnabled()) {
-                LOG("[DialogTrace] SELECT-REPEAT bail char=%d dialog=%d choiceOffset=%u lastChoice=%u clipCount=%u",
+                LOG_ALWAYS("[DialogTrace] SELECT-REPEAT bail char=%d dialog=%d choiceOffset=%u lastChoice=%u clipCount=%u",
                     character, dialogID, choiceOffset, g_lastDialogChoiceOffset, (u32)clipCount);
             }
             SetDlgStatus(9);
@@ -374,7 +379,7 @@ static AudioSample LoadDialogSampleFromSelection(s32 character, s32 dialogID,
     const u32 clipSize = selection.ByteSize();
     std::vector<s16> pcm = SpuAdpcm::Decode(clipData, clipSize, true);
     if (DialogTraceEnabled()) {
-        LOG("[DialogTrace] decode char=%d dialog=%d variant=%u sectors=%u adpcmBytes=%u "
+        LOG_ALWAYS("[DialogTrace] decode char=%d dialog=%d variant=%u sectors=%u adpcmBytes=%u "
             "start=0x%X pcmFrames=%u dur=%.3fs",
             character, dialogID, selection.variant, selection.sectors, clipSize,
             selection.start, (u32)pcm.size(),
@@ -447,9 +452,8 @@ static s32 g_dialogLoadCompletionState = -1;
 // CD callback and consume a dialog state transition.
 static s32 g_dialogLoadDueFrame = -1;
 static u32 g_dialogLoadSerial = 0;
-// A real CD completion is asynchronous. One frame is enough to retain the
-// load window without allowing a normal play request to complete it early.
-static constexpr s32 kDialogLoadLatencyFrames = 1;
+// Fake async CD completion.
+static constexpr s32 kDialogLoadLatencyFrames = 2;
 // PSX: gp+3520/gp+3524 - deferred dialog character and id.
 static s32 g_deferredDialogCharacter = 0;
 static s32 g_deferredDialogId = 0;
@@ -517,10 +521,89 @@ enum DialogStatus : s32 {
     DialogStatus_PlayingPrimaryState14 = 14,
 };
 
-// 30 Hz count from the wall clock; g_time ticks per rendered frame in menus.
-static s32 GetDialogFrameCounter() {
+// PSX: rFrameCount60 (0x800DD678), the VBlank count from MyVBL (0x80026130).
+static s32 DialogFrameAt(f64 seconds) {
     // +1: a stored frame of 0 means "unset" in the queue bookkeeping.
-    return (s32)(Time::GetTimeInSeconds() * 30.0) + 1;
+    return (s32)(seconds * 60.0) + 1;
+}
+
+static s32 GetDialogFrameCounter() {
+    return DialogFrameAt(Time::GetTimeInSeconds());
+}
+
+// PSX: g_MaxMusicDefer (gp+0x49C).
+static constexpr u32 kMaxMusicDefer = 130;
+// PSX rsdStream: 64 KB chunks at 2x CD speed.
+static constexpr f64 kMusicChunkReadSeconds = 32.0 / 150.0;
+static constexpr f64 kMusicChunkPlaySeconds = 57344.0 / 22050.0;
+
+// PSX: rsdStream +0x78 / +0x0C, rsdMusicPlayer +0xCC.
+static s32 g_musicLastWakeUp = 0;
+static s32 g_musicCdYielded = 0;
+static u8 g_musicCdYieldCount = 0;
+// PSX: g_SoundParams music volume (0x800D6844, default 0xCCCC).
+static u16 g_musicConfigVolume = 0xCCCC;
+static bool g_musicStreamRunning = false;
+static f64 g_musicStreamFillStart = 0.0;
+
+// PSX: CDDoneCallback__9rsdStream (0x800B9F54)
+static void UpdateMusicLastWakeUp() {
+    if (!g_musicStreamRunning || g_musicCdYielded) {
+        return;
+    }
+
+    const f64 r = kMusicChunkReadSeconds;
+    const f64 p = kMusicChunkPlaySeconds;
+    const f64 e = Time::GetTimeInSeconds() - g_musicStreamFillStart;
+    f64 wake;
+    if (e < r) {
+        return;
+    }
+    else if (e < 2.0 * r) {
+        wake = r;
+    }
+    else if (e < 3.0 * r + p) {
+        wake = 2.0 * r;
+    }
+    else {
+        wake = 3.0 * r + std::floor((e - 3.0 * r) / p) * p;
+    }
+    g_musicLastWakeUp = DialogFrameAt(g_musicStreamFillStart + wake);
+}
+
+static void rsdMusicStreamStart() {
+    UpdateMusicLastWakeUp();
+    g_musicStreamRunning = true;
+    g_musicStreamFillStart = Time::GetTimeInSeconds();
+}
+
+static void rsdMusicStreamStop() {
+    UpdateMusicLastWakeUp();
+    g_musicStreamRunning = false;
+}
+
+// PSX: CdYield__14rsdMusicPlayer (0x8007F850)
+static void MusicCdYield() {
+    UpdateMusicLastWakeUp();
+    ++g_musicCdYieldCount;
+    g_musicCdYielded = 1;
+}
+
+// PSX: CdAccess__14rsdMusicPlayer (0x8007F880)
+static void MusicCdAccess() {
+    if (g_musicCdYieldCount != 0 && --g_musicCdYieldCount != 0) {
+        return;
+    }
+    if (g_musicCdYielded) {
+        g_musicCdYielded = 0;
+        g_musicStreamFillStart = Time::GetTimeInSeconds();
+    }
+}
+
+// PSX: GetLastMusicWakeUp__14rsdMusicPlayer (0x8007FD74)
+static s32 GetLastMusicWakeUp() {
+    UpdateMusicLastWakeUp();
+    return g_musicLastWakeUp;
 }
 
 s32 jcsValidateHandle(s32 handle);
@@ -551,7 +634,7 @@ static s32 jcsStopDialog();
 static void SetDlgStatus(s32 status) {
     g_dialogResultStatus = status;
     if (DialogTraceEnabled()) {
-        LOG("[DialogTrace] result=%d state=%d primary=%d secondary=%d pending=%d",
+        LOG_ALWAYS("[DialogTrace] result=%d state=%d primary=%d secondary=%d pending=%d",
             status, g_dialogStatus, g_primaryDialogHandle, g_secondaryDialogHandle, g_dialogLoadPending);
     }
 }
@@ -635,7 +718,7 @@ static s32 ResolveDialogHandleParam(s32 handle) {
 
 static void UpdateDialogState(s32 state) {
     if (DialogTraceEnabled() && g_dialogStatus != state) {
-        LOG("[DialogTrace] state %d -> %d primary=%d secondary=%d pending=%d",
+        LOG_ALWAYS("[DialogTrace] state %d -> %d primary=%d secondary=%d pending=%d",
             g_dialogStatus, state, g_primaryDialogHandle, g_secondaryDialogHandle, g_dialogLoadPending);
     }
     g_dialogStatus = state;
@@ -700,7 +783,7 @@ static s32 KillDialogByHandleInternal(s32 handleParam) {
     }
 
     if (DialogTraceEnabled()) {
-        LOG("[DialogTrace] KILL handle=%d state=%d primary=%d secondary=%d",
+        LOG_ALWAYS("[DialogTrace] KILL handle=%d state=%d primary=%d secondary=%d",
             handle, g_dialogStatus, g_primaryDialogHandle, g_secondaryDialogHandle);
     }
 
@@ -1306,13 +1389,13 @@ static s32 PlayDialogHandle(DialogEntry* entry, const LVector* posPtr) {
 
     if (entry->voice == AUDIO_VOICE_INVALID) {
         if (DialogTraceEnabled()) {
-            LOG("[DialogTrace] AUDIO-START-FAILED handle=%d (voice pool exhausted?)", entry->handle);
+            LOG_ALWAYS("[DialogTrace] AUDIO-START-FAILED handle=%d (voice pool exhausted?)", entry->handle);
         }
         return 0;
     }
 
     if (DialogTraceEnabled()) {
-        LOG("[DialogTrace] AUDIO-START handle=%d voice=%u", entry->handle, entry->voice);
+        LOG_ALWAYS("[DialogTrace] AUDIO-START handle=%d voice=%u", entry->handle, entry->voice);
     }
     return 1;
 }
@@ -1333,7 +1416,7 @@ static s32 PlayLoadedState(s32 playPosition, const LVector* posPtr, s32 nextStat
     const bool clipAlreadyUsed = (DialogHeaderU8((u32)clipEntry) & 0x80) != 0;
     if (clipEntry == g_lastDialogChoiceOffset || clipAlreadyUsed) {
         if (DialogTraceEnabled()) {
-            LOG("[DialogTrace] PLAY-GUARD kill clipEntry=%u lastChoice=%u alreadyUsed=%d headerByte=0x%02X",
+            LOG_ALWAYS("[DialogTrace] PLAY-GUARD kill clipEntry=%u lastChoice=%u alreadyUsed=%d headerByte=0x%02X",
                 clipEntry, g_lastDialogChoiceOffset, clipAlreadyUsed ? 1 : 0, DialogHeaderU8((u32)clipEntry));
         }
         KillDialogByHandleInternal(g_primaryDialogHandle);
@@ -1370,7 +1453,7 @@ static s32 PlayLoadedState(s32 playPosition, const LVector* posPtr, s32 nextStat
 // PSX: jcsPlayDialog__FlPC10tagLVectorUl (JCSDLG.CPP:1121, 0x80043044)
 static s32 PlayDialogRequest(s32 handleParam, s32 playPosition, const LVector* posPtr, u32 timeout) {
     if (DialogTraceEnabled()) {
-        LOG("[DialogTrace] play req handleParam=%d resolved=%d timeout=%u state=%d primary=%d secondary=%d",
+        LOG_ALWAYS("[DialogTrace] play req handleParam=%d resolved=%d timeout=%u state=%d primary=%d secondary=%d",
             handleParam, ResolveDialogHandleParam(handleParam), timeout,
             g_dialogStatus, g_primaryDialogHandle, g_secondaryDialogHandle);
     }
@@ -1533,7 +1616,7 @@ static bool CompletePendingDialogLoad(bool force) {
 
     const u32 completedSerial = g_dialogLoadSerial;
     if (DialogTraceEnabled()) {
-        LOG("[DialogTrace] CD-DONE serial=%u state=%d pendingState=%d completionState=%d force=%d",
+        LOG_ALWAYS("[DialogTrace] CD-DONE serial=%u state=%d pendingState=%d completionState=%d force=%d",
             completedSerial, g_dialogStatus, g_dialogLoadPendingState,
             g_dialogLoadCompletionState, force ? 1 : 0);
     }
@@ -1720,7 +1803,7 @@ static s32 jcsLoadDialog(s32 character, s32 dialogId, s32 priority) {
     MARKFUNCTION(0x80042C78);
 
     if (DialogTraceEnabled()) {
-        LOG("[DialogTrace] load req char=%d dialog=%d priority=%d state=%d primary=%d secondary=%d started=%d",
+        LOG_ALWAYS("[DialogTrace] load req char=%d dialog=%d priority=%d state=%d primary=%d secondary=%d started=%d",
             character, dialogId, priority, g_dialogStatus,
             g_primaryDialogHandle, g_secondaryDialogHandle, g_dialogSystemStarted);
     }
@@ -1728,6 +1811,12 @@ static s32 jcsLoadDialog(s32 character, s32 dialogId, s32 priority) {
     SetDlgStatus(0);
     if (g_dialogSystemStarted == 0 || !g_sound) {
         SetDlgStatus(1);
+        return 0;
+    }
+
+    if (priority <= 0x3FFFFFFF && !g_musicCdYielded
+        && (u32)(GetDialogFrameCounter() - GetLastMusicWakeUp()) > kMaxMusicDefer) {
+        SetDlgStatus(2);
         return 0;
     }
 
@@ -1834,7 +1923,7 @@ static s32 rsDialogEvent(s32 event, s32 param1, s32 param2, s32 param3) {
             const bool hasPos = ConsumePendingDialogPlayPosition(pos);
             const s32 playResult = PlayDialogRequest(param1, param2, hasPos ? &pos : nullptr, static_cast<u32>(param3));
             if (DialogTraceEnabled()) {
-                LOG("[DialogTrace] RS_PLAY_DIALOG handle=%d timeout=%d returned=%d", param1, param3, playResult);
+                LOG_ALWAYS("[DialogTrace] RS_PLAY_DIALOG handle=%d timeout=%d returned=%d", param1, param3, playResult);
             }
             return playResult;
         }
@@ -2006,6 +2095,7 @@ void InteractiveMusicControllerThink() {
     s_currentSong = desired;
 
     g_sound->PlayMusicTrackSong(path, static_cast<u32>(desired), g_sound->musicVolume);
+    rsdMusicStreamStart();
 }
 
 // PSX: rsEvent (RSEVENT.CPP:48, 0x800346B0)
@@ -2047,6 +2137,7 @@ s32 jcsHandleControlEvent(s32 event, s32 param1, s32 param2, s32 param3) {
             rsdWorld::StopAllPersistentSounds();
             g_ambiance.Close();
             g_sound->StopMusic();
+            rsdMusicStreamStop();
             break;
 
         case RS_UNLOAD_LEVEL: // 3 - stop all sounds
@@ -2054,14 +2145,15 @@ s32 jcsHandleControlEvent(s32 event, s32 param1, s32 param2, s32 param3) {
             rsdWorld::StopAllPersistentSounds();
             g_ambiance.Stop();
             g_sound->StopMusic();
+            rsdMusicStreamStop();
             if (DialogTraceEnabled()) {
-                LOG("[DialogTrace] UNLOAD pre-kill state=%d primary=%d secondary=%d started=%d lastChoice=%u",
+                LOG_ALWAYS("[DialogTrace] UNLOAD pre-kill state=%d primary=%d secondary=%d started=%d lastChoice=%u",
                     g_dialogStatus, g_primaryDialogHandle, g_secondaryDialogHandle,
                     g_dialogSystemStarted, g_lastDialogChoiceOffset);
             }
             KillAllDialogHandles();
             if (DialogTraceEnabled()) {
-                LOG("[DialogTrace] UNLOAD post-kill state=%d primary=%d secondary=%d started=%d",
+                LOG_ALWAYS("[DialogTrace] UNLOAD post-kill state=%d primary=%d secondary=%d started=%d",
                     g_dialogStatus, g_primaryDialogHandle, g_secondaryDialogHandle, g_dialogSystemStarted);
             }
             break;
@@ -2105,6 +2197,7 @@ s32 jcsHandleControlEvent(s32 event, s32 param1, s32 param2, s32 param3) {
                     const char* path = s_musicTable[g_currentSoundLocation];
                     if (path) {
                         g_sound->PreloadMusicTrack(path, g_sound->musicVolume);
+                        rsdMusicStreamStart();
                     }
                 }
                 break;
@@ -2114,6 +2207,7 @@ s32 jcsHandleControlEvent(s32 event, s32 param1, s32 param2, s32 param3) {
                 const char* path = s_musicTable[g_currentSoundLocation];
                 if (path) {
                     g_sound->PlayMusicTrack(path, g_sound->musicVolume);
+                    rsdMusicStreamStart();
                 }
             }
             break;
@@ -2161,12 +2255,18 @@ s32 jcsHandleControlEvent(s32 event, s32 param1, s32 param2, s32 param3) {
             break;
 
         case RS_CD_YIELD: // 12
+            if ((param1 & 2) != 0) {
+                MusicCdYield();
+            }
             if ((param1 & 1) != 0) {
                 jcsStopDialog();
             }
             break;
 
         case RS_CD_ACCESS: // 13
+            if ((param1 & 2) != 0) {
+                MusicCdAccess();
+            }
             if ((param1 & 1) != 0) {
                 jcsStartDialog();
             }
@@ -2178,6 +2278,15 @@ s32 jcsHandleControlEvent(s32 event, s32 param1, s32 param2, s32 param3) {
             f32 vol = (f32)param1 * 0.8f / 100.0f;
             LOG("[rsEvent] SetMusicVol(%d -> %.2f)", param1, vol);
             g_sound->SetMusicVolume(vol);
+            // PSX: jcsSetConfiguration, CD yields while music is muted.
+            const u16 musicConfigVolume = static_cast<u16>(80u * static_cast<u32>(param1) / 100u);
+            if (musicConfigVolume != 0 && g_musicConfigVolume == 0) {
+                MusicCdAccess();
+            }
+            else if (musicConfigVolume == 0 && g_musicConfigVolume != 0) {
+                MusicCdYield();
+            }
+            g_musicConfigVolume = musicConfigVolume;
             break;
         }
 
@@ -2253,6 +2362,9 @@ s32 jcsHandleControlEvent(s32 event, s32 param1, s32 param2, s32 param3) {
     return 1;
 }
 
+// PSX: g_SavedReverb (gp+0xD78, 0x800DD6C4, bss)
+static s32 g_savedReverb = 0;
+
 // PSX: jcsFadeInEngine__FUl (JCSOUND.CPP:764, 0x8003582C)
 // Flags bitmask:
 //   bit 1 (0x02): fade in music player
@@ -2281,6 +2393,7 @@ void jcsFadeInEngine(u32 flags) {
     // PSX: bit 3 -> rsdPersistent::FadeInAll(1500) + rsdSetReverb
     if (flags & 0x08) {
         rsdWorld::UnmuteAllPersistentSounds();
+        AudioEngine::SetReverb(g_savedReverb);
     }
 }
 
@@ -2317,6 +2430,8 @@ void jcsFadeOutEngine(u32 flags) {
     // PSX: bit 3 -> rsdPersistent::FadeOutAll(1500) + save reverb + set reverb(0)
     if (flags & 0x08) {
         rsdWorld::MuteAllPersistentSounds();
+        g_savedReverb = AudioEngine::GetReverb();
+        AudioEngine::SetReverb(0);
     }
 }
 

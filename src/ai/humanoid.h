@@ -8,6 +8,7 @@
 class ActiveZone;
 class Pickup;
 class Obstacle;
+class Effects;
 struct FightingComboNode;
 struct PsxFightingMoveRaw;
 struct PsxFightingJointRaw;
@@ -191,6 +192,9 @@ public:
 
     // PSX +224 (s32): transient effect handle/signal used by stunned state flow.
     s32 animControl = 0;
+    // PSX +0xE0
+    Effects* stunEffect = nullptr;
+    const LVector* stunEffectPosRef = nullptr;
 
     // PSX +228 (s32): reserved
     s32 field228 = 0;
@@ -458,6 +462,7 @@ public:
     virtual Humanoid* FindFoe(u32 range, s32 param, s32 immediate);
     void SetTarget(Humanoid* target);
     void ReleaseTarget();
+    void StopStunEffect();
     void FaceAngleY(s32 angle, s32 immediate);
     void SetTauntAnim(s32 index);
     void SetIdleAnimation(s32 loopType, s32 doTransition);
