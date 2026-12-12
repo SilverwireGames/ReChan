@@ -42,6 +42,13 @@ struct AutoTestThingWarp {
 };
 static std::vector<AutoTestThingWarp> s_thingWarps;
 static std::vector<s32> s_petalReloads;
+struct AutoTestStateChange {
+    s32 frame;
+    s32 state;
+    s32 level;
+    s32 petal;
+};
+static std::vector<AutoTestStateChange> s_stateChanges;
 static u32 s_randomInputState = 0;
 static u32 s_randomButtons = 0;
 static std::string s_screenshotPath;
@@ -201,6 +208,18 @@ void AutoTest_ParseArgs(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--reload-petal") == 0 && hasValue) {
             s_petalReloads.push_back(std::atoi(argv[++i]));
         }
+        else if (std::strcmp(argv[i], "--set-state") == 0 && hasValue) {
+            AutoTestStateChange change = { 0, 0, -1, 0 };
+            if (std::sscanf(argv[++i], "%d:%d", &change.frame, &change.state) == 2) {
+                s_stateChanges.push_back(change);
+            }
+        }
+        else if (std::strcmp(argv[i], "--goto-level") == 0 && hasValue) {
+            AutoTestStateChange change = { 0, (s32)GameState::QueueLevelPetalLoad, 0, 0 };
+            if (std::sscanf(argv[++i], "%d:%d,%d", &change.frame, &change.level, &change.petal) == 3) {
+                s_stateChanges.push_back(change);
+            }
+        }
         else if (std::strcmp(argv[i], "--random-input") == 0 && hasValue) {
             s_randomInputSeed = static_cast<u32>(std::strtoul(argv[++i], nullptr, 10));
             s_randomInputState = s_randomInputSeed ? s_randomInputSeed : 1u;
@@ -309,6 +328,10 @@ bool AutoTest_Step(GameState state) {
     }
 
     if (state != GameState::Play) {
+        if (s_randomInputSeed != 0 && (state == GameState::EndLevelLoop || state == GameState::EndGameLoop)) {
+            static s32 s_screenFrames = 0;
+            s_randomButtons = ((++s_screenFrames / 8) % 2) ? PsxPad::Cross : 0;
+        }
         if (s_playFrames == 0 && Time::GetTimeInSeconds() - s_startTime > kReachGameplayTimeoutSec) {
             AutoTest_Fail(11, "never reached gameplay");
             return false;
@@ -354,6 +377,17 @@ bool AutoTest_Step(GameState state) {
         if (frame == s_playFrames) {
             LOG_ALWAYS("[AutoTest] Reloading petal at frame %d", frame);
             g_game->SetState(GameState::QueuePetalLoad);
+            return true;
+        }
+    }
+    for (const AutoTestStateChange& change : s_stateChanges) {
+        if (change.frame == s_playFrames) {
+            LOG_ALWAYS("[AutoTest] State %d at frame %d (level %d petal %d)", change.state, change.frame,
+                       change.level, change.petal);
+            if (change.level >= 0) {
+                g_game->GetWorld()->SetTargetLevelPetal((u32)change.level, (u32)change.petal);
+            }
+            g_game->SetState((GameState)change.state);
             return true;
         }
     }
