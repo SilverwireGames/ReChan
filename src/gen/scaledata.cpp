@@ -298,6 +298,15 @@ u32 ScaleData_GetChannelJointHash(const u8* channelData) {
     return ReadU32Scale(channelData + 0);
 }
 
+bool ScaleData_IsLevelData(const ScaleData* scaleData) {
+    for (u16 i = 0; i < g_numScaleData; i++) {
+        if (g_scaleDataArray[i] == scaleData) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void UnloadLevelScaleData() {
     MARKFUNCTION(0x8009CBB4);
 

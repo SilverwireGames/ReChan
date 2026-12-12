@@ -315,6 +315,18 @@ void GEffect_Unload() {
     g_genericEffectPool.tail = nullptr;
 }
 
+void GEffect_ReleasePetalData() {
+    for (u32 i = 0; i < g_loadedComEffectCount; i++) {
+        if (g_loadedComEffects[i]) {
+            g_loadedComEffects[i]->ForgetLevelScaleData();
+        }
+    }
+
+    for (u32 i = 0; i < g_genericEffectCount; i++) {
+        g_genericEffects[i]->particleMgr->SetSystem(nullptr);
+    }
+}
+
 void GEffect_LoadChunk(const u8* body, u32 bodySize) {
     MARKFUNCTION(0x8008DB2C);
 

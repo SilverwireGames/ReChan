@@ -6,6 +6,7 @@ enum class GameState : s32;
 // rechan --autotest <levelIndex> [--level-id N] [--petal N] [--frames N] [--fps N]
 //        [--hold up,cross,...] [--screenshot out.png]
 //        [--warp-generator N] [--kill-interval N] [--trace-spawns]
+//        [--warp-thing frame:type,index] [--reload-petal frame]
 // Exit code: 0 finished, 10 game data missing, 11 never reached gameplay, 12 screenshot failed.
 void AutoTest_ParseArgs(int argc, char** argv);
 bool AutoTest_IsEnabled();

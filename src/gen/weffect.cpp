@@ -2493,6 +2493,13 @@ ComEffect::ComEffect() {
     MARKFUNCTION(0x8004DB60);
 }
 
+void ComEffect::ForgetLevelScaleData() {
+    if (scaleData && ScaleData_IsLevelData(scaleData)) {
+        scaleData = nullptr;
+        ComEffect_BindScaleDataToModel(this);
+    }
+}
+
 ComEffect::~ComEffect() {
     MARKFUNCTION(0x8004DC90);
 

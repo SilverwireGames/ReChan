@@ -35,6 +35,13 @@ struct AutoTestWarp {
     LVector point;
 };
 static std::vector<AutoTestWarp> s_warps;
+struct AutoTestThingWarp {
+    s32 frame;
+    s32 thingType;
+    s32 index;
+};
+static std::vector<AutoTestThingWarp> s_thingWarps;
+static std::vector<s32> s_petalReloads;
 static u32 s_randomInputState = 0;
 static u32 s_randomButtons = 0;
 static std::string s_screenshotPath;
@@ -90,7 +97,7 @@ static u32 ParseButtons(const char* list) {
     return mask;
 }
 
-static void WarpToGenerator(s32 wanted) {
+static void WarpToThing(s32 thingType, s32 wanted) {
     Player* player = Player::s_player;
     if (!g_ai || !player) {
         return;
@@ -99,7 +106,7 @@ static void WarpToGenerator(s32 wanted) {
     s32 index = 0;
     for (ccMinNode* n = g_ai->moveList.head; n; n = n->next) {
         Thing* thing = static_cast<Thing*>(n);
-        if (thing->thingType != AITypes::TT_ENEMYGENERATOR) {
+        if (thing->thingType != thingType) {
             continue;
         }
         if (index++ != wanted) {
@@ -113,11 +120,11 @@ static void WarpToGenerator(s32 wanted) {
             const u16 block = g_blockManager->GetBlockNumber(thing->pos);
             player->blockNum = (block != 4096) ? block : thing->blockNum;
         }
-        LOG_ALWAYS("[AutoTest] Warped to generator %d at (%d,%d,%d) block=%u", wanted,
+        LOG_ALWAYS("[AutoTest] Warped to type %d #%d at (%d,%d,%d) block=%u", thingType, wanted,
                    thing->pos.x, thing->pos.y, thing->pos.z, (u32)player->blockNum);
         return;
     }
-    LOG_ALWAYS("[AutoTest] Generator %d not found (%d in level)", wanted, index);
+    LOG_ALWAYS("[AutoTest] Type %d #%d not found (%d in level)", thingType, wanted, index);
 }
 
 static void CaptureOverlay() {
@@ -184,6 +191,15 @@ void AutoTest_ParseArgs(int argc, char** argv) {
                 || std::sscanf(spec, "%d,%d,%d", &x, &y, &z) == 3) {
                 s_warps.push_back({ frame, { x, y, z } });
             }
+        }
+        else if (std::strcmp(argv[i], "--warp-thing") == 0 && hasValue) {
+            AutoTestThingWarp warp = {};
+            if (std::sscanf(argv[++i], "%d:%d,%d", &warp.frame, &warp.thingType, &warp.index) == 3) {
+                s_thingWarps.push_back(warp);
+            }
+        }
+        else if (std::strcmp(argv[i], "--reload-petal") == 0 && hasValue) {
+            s_petalReloads.push_back(std::atoi(argv[++i]));
         }
         else if (std::strcmp(argv[i], "--random-input") == 0 && hasValue) {
             s_randomInputSeed = static_cast<u32>(std::strtoul(argv[++i], nullptr, 10));
@@ -310,7 +326,7 @@ bool AutoTest_Step(GameState state) {
                    player->pos.x, player->pos.y, player->pos.z, (s32)player->health, player->actionState);
     }
     if (s_playFrames == 30 && s_warpGenerator >= 0) {
-        WarpToGenerator(s_warpGenerator);
+        WarpToThing(AITypes::TT_ENEMYGENERATOR, s_warpGenerator);
     }
     for (const AutoTestWarp& warp : s_warps) {
         if (warp.frame != s_playFrames || !Player::s_player) {
@@ -329,12 +345,24 @@ bool AutoTest_Step(GameState state) {
         LOG_ALWAYS("[AutoTest] Warped to (%d,%d,%d) block=%u", warp.point.x, warp.point.y, warp.point.z,
                    (u32)player->blockNum);
     }
+    for (const AutoTestThingWarp& warp : s_thingWarps) {
+        if (warp.frame == s_playFrames) {
+            WarpToThing(warp.thingType, warp.index);
+        }
+    }
+    for (s32 frame : s_petalReloads) {
+        if (frame == s_playFrames) {
+            LOG_ALWAYS("[AutoTest] Reloading petal at frame %d", frame);
+            g_game->SetState(GameState::QueuePetalLoad);
+            return true;
+        }
+    }
     if (s_killInterval > 0 && s_playFrames > 30 && (s_playFrames % s_killInterval) == 0 && g_ai) {
         for (ccMinNode* n = g_ai->humanoidList.head; n; n = n->next) {
             Thing* thing = static_cast<Thing*>(n);
             if (thing != Player::s_player && (thing->flags & TF_ACTIVATED) && !(thing->flags & TF_DEAD)) {
                 LOG_ALWAYS("[AutoTest] Killing enemy %p", (void*)thing);
-                thing->flags |= TF_DEAD;
+                thing->Kill();
                 break;
             }
         }

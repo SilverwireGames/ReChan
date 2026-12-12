@@ -47,6 +47,8 @@ public:
     ComEffect();
     ~ComEffect();
 
+    void ForgetLevelScaleData();
+
     bool LoadETree(s32 resourceHash, s32 miscAnimHash);
     bool LoadSTree(s32 resourceHash, s32 miscAnimHash);
     bool LoadGeo(s32 resourceHash, s32 miscAnimHash);

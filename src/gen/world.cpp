@@ -4713,9 +4713,8 @@ void World::UnloadPetal() {
         g_ai->UnPopulate(0);
     }
 
-    // GEffects own ParticleSystemMgr instances that can still refer to this
-    // petal's particle systems. Destroy them before unloading those systems.
-    GEffect_Unload();
+    // GEffects live as long as the level, nuke them here and they never come back.
+    GEffect_ReleasePetalData();
     ParticleSystem_UnloadLevel();
 
     UnloadLevelScaleData();

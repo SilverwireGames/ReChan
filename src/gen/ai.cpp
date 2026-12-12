@@ -1110,7 +1110,6 @@ void AI::UnPopulate(s16 blockNum) {
     if (player) {
         // PSX leaves a dangling target here, shit.
         player->ReleaseTarget();
-        // GEffect_Unload frees it.
         player->StopStunEffect();
         humanoidList.RemNode(static_cast<ccMinNode*>(player));
     }

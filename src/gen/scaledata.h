@@ -29,3 +29,4 @@ void UnloadScaleData();
 
 // PSX: UnloadLevel__9ScaleData (SCALEDAT.CPP:340, 0x8009CBB4)
 void UnloadLevelScaleData();
+bool ScaleData_IsLevelData(const ScaleData* scaleData);
